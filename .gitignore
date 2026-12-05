@@ -43,3 +43,20 @@ app.*.map.json
 /android/app/debug
 /android/app/profile
 /android/app/release
+
+# Python virtual environment
+.venv/
+venv/
+__pycache__/
+
+# Artificial Intelligence
+backend/ai/datasets/
+backend/ai/models/
+
+# Local database
+backend/bloomly.db
+
+# Environment variables and API keys
+.env
+.env.*
+!.env.example
