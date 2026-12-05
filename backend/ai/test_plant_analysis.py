@@ -11,6 +11,11 @@ def main() -> int:
         description="Bir bitki fotoğrafını OpenAI ile analiz eder.",
     )
     parser.add_argument("image_path", help="Analiz edilecek fotoğrafın dosya yolu")
+    parser.add_argument(
+        "--expected-status",
+        choices=["identified", "unidentified", "not_plant", "unclear_image"],
+        help="Gerçek API sonucunda beklenen analiz durumunu doğrular.",
+    )
     arguments = parser.parse_args()
 
     try:
@@ -25,6 +30,16 @@ def main() -> int:
         return 1
 
     print(profile.model_dump_json(indent=2))
+    if (
+        arguments.expected_status
+        and profile.analysis_status != arguments.expected_status
+    ):
+        print(
+            "Beklenen durum eşleşmedi: "
+            f"beklenen={arguments.expected_status}, "
+            f"gerçek={profile.analysis_status}"
+        )
+        return 2
     return 0
 
 

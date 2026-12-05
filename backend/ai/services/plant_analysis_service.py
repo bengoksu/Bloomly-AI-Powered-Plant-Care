@@ -31,17 +31,71 @@ SUPPORTED_IMAGE_FORMATS = {
 }
 
 ConfidenceLevel = Literal["düşük", "orta", "yüksek"]
+AnalysisStatus = Literal[
+    "identified",
+    "unidentified",
+    "not_plant",
+    "unclear_image",
+]
+WateringLevel = Literal["low", "medium", "high"]
+SoilMoistureLevel = Literal["very_dry", "dry", "slightly_moist", "moist"]
+HumidityLevel = Literal["low", "medium", "high"]
+LightLevel = Literal["low", "medium", "high"]
+
+CARE_PROFILE_FIELDS = (
+    "description",
+    "watering_preference",
+    "watering_level",
+    "soil_moisture_preference",
+    "soil_moisture_level",
+    "temperature_min",
+    "temperature_max",
+    "humidity_preference",
+    "humidity_level",
+    "light_preference",
+    "light_level",
+    "soil_type",
+    "watering_advice",
+    "care_tips",
+)
+
+NON_PLANT_NULL_FIELDS = (
+    "plant_name",
+    "scientific_name",
+    "identification_confidence",
+    "alternative_species",
+    *CARE_PROFILE_FIELDS,
+)
 
 ANALYSIS_INSTRUCTIONS = """
 Sen Bloomly için yalnızca fotoğraftaki bitkiyi inceleyen temkinli bir bitki bakım
 asistanısın. Bütün kullanıcı açıklamalarını Türkçe, sade ve kısa yaz.
 
 Kurallar:
-- Yalnızca görüntüde gözlenebilen özelliklere dayan. Emin olmadığın bilgiyi uydurma.
-- Fotoğrafta bitki yoksa is_plant=false yap; tanımlama ve bakım alanlarını null döndür.
-- Görüntüde bitki var fakat tür güvenle belirlenemiyorsa bitki adlarını null bırak,
-  güven seviyesini "düşük" yap ve warnings alanında daha net, yakın veya farklı
-  açıdan fotoğraf iste.
+- Yalnızca fotoğrafın görünür piksellerinde gerçekten bulunan nesneleri değerlendir.
+  Kadraj dışında, bir nesnenin arkasında veya fotoğrafta görünmeyen bir bitki
+  bulunduğunu asla varsayma.
+- Fotoğrafın ana konusunu değerlendir. Bitki, tanıma yapılabilecek kadar açık ve
+  belirgin biçimde ana konu olmalıdır. Kadraj sınırında tesadüfen görünen, büyük
+  ölçüde kırpılmış veya arka planda kalan küçük bir bitki parçası analiz başlatmak
+  için yeterli değildir.
+- Ana konuda yaprak, gövde, dal, çiçek veya görünür bitki dokusu yoksa bitki varmış
+  gibi yorumlama. Bardak, telefon, masa, boş saksı, desen, baskı ve dekoratif
+  nesneler bitki değildir. Örneğin ortada bir bardak varken yalnızca kenarda küçük,
+  kırpılmış bir kaktüs parçası görünüyorsa ana konu bardaktır; analysis_status
+  not_plant ve is_plant false olmalıdır.
+- Önce analysis_status değerini belirle ve aşağıdaki durum eşleşmelerine kesin uy:
+  * identified: Görünür bir bitki var ve en az Türkçe veya bilimsel adı
+    belirlenebiliyor. is_plant=true; bakım alanları doldurulabilir.
+  * unidentified: Görünür bir bitki var ancak türü belirlenemiyor. is_plant=true;
+    bitki adları ve bütün bakım alanları null olmalıdır. Daha net fotoğraf iste.
+  * not_plant: Fotoğrafta görünür bir bitki yok. is_plant=false; kimlik ve bütün
+    bakım alanları null olmalıdır.
+  * unclear_image: Bulanıklık, karanlık, aşırı yakın kadraj veya engellenme nedeniyle
+    görünür bir bitki olup olmadığı anlaşılamıyor. Güvenli davranarak is_plant=false;
+    kimlik ve bütün bakım alanlarını null yap, yeni fotoğraf iste.
+- Görüntüde bitki var fakat tür güvenle belirlenemiyorsa hiçbir türe ait bakım
+  bilgisi uydurma.
 - identification_confidence yalnızca nitel bir güven seviyesidir; ölçülmüş doğruluk
   oranı veya yüzde değildir.
 - Bakım bilgisini olası türe özgü oluştur; her bitkiye aynı koşulları uygulama.
@@ -49,6 +103,8 @@ Kurallar:
   ver. Bunlar kesin bilimsel veya otomasyon eşikleri değildir.
 - Kalibre edilmemiş sensör için kesin toprak nemi yüzdesi verme. Toprak nemini
   "hafif nemli", "kurumaya yakın" gibi nitel ifadelerle açıkla.
+- Makine tarafından okunabilir bakım seviyelerini yalnız identified durumunda ve
+  yeterli bilgi varsa uygun enum değerleriyle doldur; emin değilsen null bırak.
 - Önerileri doğrudan pompa kontrolü veya otomatik sulama komutu olarak sunma.
 - Bitki hastalığı teşhisi yapma ve fotoğraftan sensör değeri çıkarmaya çalışma.
 - Kullanıcı türü doğrulamadan profili onaylanmış sayma;
@@ -63,6 +119,7 @@ class PlantCareProfile(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
+    analysis_status: AnalysisStatus
     is_plant: bool
     plant_name: str | None
     scientific_name: str | None
@@ -70,11 +127,15 @@ class PlantCareProfile(BaseModel):
     alternative_species: list[str] | None
     description: str | None
     watering_preference: str | None
+    watering_level: WateringLevel | None
     soil_moisture_preference: str | None
+    soil_moisture_level: SoilMoistureLevel | None
     temperature_min: float | None
     temperature_max: float | None
     humidity_preference: str | None
+    humidity_level: HumidityLevel | None
     light_preference: str | None
+    light_level: LightLevel | None
     soil_type: str | None
     watering_advice: str | None
     care_tips: list[str] | None
@@ -90,13 +151,50 @@ class PlantCareProfile(BaseModel):
         return value
 
     @model_validator(mode="after")
-    def validate_temperature_range(self) -> "PlantCareProfile":
+    def validate_analysis_consistency(self) -> "PlantCareProfile":
+        """Analiz durumu, bitki kararı ve bakım alanlarını tutarlı tutar."""
         if (
             self.temperature_min is not None
             and self.temperature_max is not None
             and self.temperature_min > self.temperature_max
         ):
             raise ValueError("Minimum sıcaklık maksimum sıcaklıktan büyük olamaz.")
+
+        if not self.requires_user_confirmation:
+            raise ValueError("Her analiz kullanıcı doğrulaması gerektirmelidir.")
+
+        if self.analysis_status == "identified":
+            if not self.is_plant:
+                raise ValueError("identified durumunda is_plant true olmalıdır.")
+            if self.plant_name is None and self.scientific_name is None:
+                raise ValueError("identified durumunda en az bir bitki adı gereklidir.")
+            if self.identification_confidence is None:
+                raise ValueError("identified durumunda güven seviyesi gereklidir.")
+            return self
+
+        if self.analysis_status == "unidentified":
+            if not self.is_plant:
+                raise ValueError("unidentified durumunda is_plant true olmalıdır.")
+            if self.plant_name is not None or self.scientific_name is not None:
+                raise ValueError("unidentified durumunda bitki adları null olmalıdır.")
+            if self.identification_confidence not in (None, "düşük"):
+                raise ValueError("unidentified güven seviyesi yalnız düşük olabilir.")
+            if any(getattr(self, field) is not None for field in CARE_PROFILE_FIELDS):
+                raise ValueError("unidentified durumunda bakım profili oluşturulamaz.")
+            if not self.warnings:
+                raise ValueError("unidentified durumunda yeni fotoğraf istenmelidir.")
+            return self
+
+        if self.is_plant:
+            raise ValueError(
+                "not_plant ve unclear_image durumlarında is_plant false olmalıdır."
+            )
+        if any(getattr(self, field) is not None for field in NON_PLANT_NULL_FIELDS):
+            raise ValueError(
+                "Bitki doğrulanmadığında kimlik ve bakım alanları null olmalıdır."
+            )
+        if self.analysis_status == "unclear_image" and not self.warnings:
+            raise ValueError("unclear_image durumunda yeni fotoğraf istenmelidir.")
         return self
 
 
@@ -192,9 +290,12 @@ class PlantAnalysisService:
                     {
                         "type": "input_text",
                         "text": (
-                            "Bu fotoğrafta bir bitki olup olmadığını belirle. "
-                            "Mümkünse türünü tanı ve doğrulanmamış bakım profilini "
-                            "verilen şemaya göre oluştur."
+                            "Yalnızca fotoğrafta gerçekten görünen nesnelere bak. "
+                            "Kadraj dışında bitki varsayma. Bitki açık ve belirgin "
+                            "ana konu değilse; yalnızca kenarda kırpılmış küçük bir "
+                            "parçası görünüyorsa bitki analizi yapma. Önce standart "
+                            "analiz durumunu belirle; yalnız identified durumunda "
+                            "doğrulanmamış bakım profilini oluştur."
                         ),
                     },
                     {
@@ -226,52 +327,21 @@ class PlantAnalysisService:
 
     @staticmethod
     def _apply_safety_rules(profile: PlantCareProfile) -> PlantCareProfile:
-        """Model yanıtını kullanıcı doğrulaması ve bitki olmayan görseller için sınırlar."""
-        if not profile.is_plant:
-            return PlantCareProfile(
-                is_plant=False,
-                plant_name=None,
-                scientific_name=None,
-                identification_confidence=None,
-                alternative_species=None,
-                description=None,
-                watering_preference=None,
-                soil_moisture_preference=None,
-                temperature_min=None,
-                temperature_max=None,
-                humidity_preference=None,
-                light_preference=None,
-                soil_type=None,
-                watering_advice=None,
-                care_tips=None,
-                warnings=None,
-                requires_user_confirmation=True,
-            )
-
+        """Belirsiz analizlerde kullanıcıdan yeni fotoğraf istenmesini garanti eder."""
         warnings_list = list(profile.warnings or [])
-        if profile.plant_name is None and profile.scientific_name is None:
+        if profile.analysis_status == "unidentified":
             photo_request = (
                 "Tür belirlenemedi. Daha net, yakın ve farklı açıdan bir fotoğraf çekin."
             )
             if photo_request not in warnings_list:
                 warnings_list.append(photo_request)
-            return profile.model_copy(
-                update={
-                    "identification_confidence": "düşük",
-                    "description": None,
-                    "watering_preference": None,
-                    "soil_moisture_preference": None,
-                    "temperature_min": None,
-                    "temperature_max": None,
-                    "humidity_preference": None,
-                    "light_preference": None,
-                    "soil_type": None,
-                    "watering_advice": None,
-                    "care_tips": None,
-                    "warnings": warnings_list,
-                    "requires_user_confirmation": True,
-                }
+        elif profile.analysis_status == "unclear_image":
+            photo_request = (
+                "Görüntü yeterince net değil. Bitkiyi aydınlıkta, bütünü görünecek "
+                "şekilde yeniden fotoğraflayın."
             )
+            if photo_request not in warnings_list:
+                warnings_list.append(photo_request)
 
         return profile.model_copy(
             update={

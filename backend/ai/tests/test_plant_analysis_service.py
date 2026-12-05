@@ -20,6 +20,7 @@ from backend.ai.services.plant_analysis_service import (
 
 def valid_profile_data() -> dict:
     return {
+        "analysis_status": "identified",
         "is_plant": True,
         "plant_name": "Barış çiçeği",
         "scientific_name": "Spathiphyllum wallisii",
@@ -27,16 +28,51 @@ def valid_profile_data() -> dict:
         "alternative_species": ["Spathiphyllum floribundum"],
         "description": "Parlak yapraklı, tropikal bir iç mekân bitkisidir.",
         "watering_preference": "Toprağın üst kısmı hafif kuruduğunda sulanabilir.",
+        "watering_level": "medium",
         "soil_moisture_preference": "Hafif nemli, fakat su içinde kalmayan toprak.",
+        "soil_moisture_level": "slightly_moist",
         "temperature_min": 18.0,
         "temperature_max": 27.0,
         "humidity_preference": "Orta ile yüksek hava nemi.",
+        "humidity_level": "high",
         "light_preference": "Aydınlık ve doğrudan güneş almayan ortam.",
+        "light_level": "medium",
         "soil_type": "İyi drene olan, organik maddeli saksı harcı.",
         "watering_advice": "Saksı tabağında su bırakmayın.",
         "care_tips": ["Yapraklardaki tozu düzenli olarak temizleyin."],
         "warnings": ["Bakım ihtiyacı mevsime ve ortama göre değişebilir."],
-        "requires_user_confirmation": False,
+        "requires_user_confirmation": True,
+    }
+
+
+def empty_profile_data(
+    analysis_status: str,
+    is_plant: bool,
+    warnings: list[str] | None = None,
+) -> dict:
+    return {
+        "analysis_status": analysis_status,
+        "is_plant": is_plant,
+        "plant_name": None,
+        "scientific_name": None,
+        "identification_confidence": None,
+        "alternative_species": None,
+        "description": None,
+        "watering_preference": None,
+        "watering_level": None,
+        "soil_moisture_preference": None,
+        "soil_moisture_level": None,
+        "temperature_min": None,
+        "temperature_max": None,
+        "humidity_preference": None,
+        "humidity_level": None,
+        "light_preference": None,
+        "light_level": None,
+        "soil_type": None,
+        "watering_advice": None,
+        "care_tips": None,
+        "warnings": warnings,
+        "requires_user_confirmation": True,
     }
 
 
@@ -79,29 +115,34 @@ class PlantAnalysisServiceTests(unittest.TestCase):
         self.assertEqual(profile.plant_name, "Barış çiçeği")
         self.assertTrue(profile.requires_user_confirmation)
         self.assertEqual(mock_service.call_count, 1)
+        instruction_text = mock_service.last_input[0]["content"][0]["text"]
+        self.assertIn("ana konu", instruction_text)
+        self.assertIn("kenarda kırpılmış", instruction_text)
         image_url = mock_service.last_input[0]["content"][1]["image_url"]
         self.assertTrue(image_url.startswith("data:image/png;base64,"))
 
-    def test_non_plant_response_clears_profile_fields(self) -> None:
+    def test_cup_response_is_not_plant_and_has_no_care_profile(self) -> None:
         image_path = self.create_png()
-        data = valid_profile_data()
-        data["is_plant"] = False
+        data = empty_profile_data("not_plant", False)
         mock_service = MockOpenAIService(data)
 
         profile = PlantAnalysisService(mock_service).analyze_image(image_path)
 
         self.assertFalse(profile.is_plant)
+        self.assertEqual(profile.analysis_status, "not_plant")
         self.assertIsNone(profile.plant_name)
+        self.assertIsNone(profile.watering_level)
         self.assertIsNone(profile.watering_advice)
         self.assertTrue(profile.requires_user_confirmation)
 
     def test_uncertain_identification_requests_a_clearer_photo(self) -> None:
         image_path = self.create_png()
-        data = valid_profile_data()
-        data["plant_name"] = None
-        data["scientific_name"] = None
+        data = empty_profile_data(
+            "unidentified",
+            True,
+            warnings=["Tür güvenle belirlenemedi."],
+        )
         data["identification_confidence"] = "düşük"
-        data["warnings"] = None
 
         profile = PlantAnalysisService(MockOpenAIService(data)).analyze_image(
             image_path
@@ -111,6 +152,72 @@ class PlantAnalysisServiceTests(unittest.TestCase):
         self.assertIsNone(profile.watering_preference)
         self.assertIsNone(profile.temperature_min)
         self.assertEqual(profile.identification_confidence, "düşük")
+
+    def test_unclear_image_has_no_plant_or_care_profile(self) -> None:
+        image_path = self.create_png()
+        data = empty_profile_data(
+            "unclear_image",
+            False,
+            warnings=["Görüntü bulanık."],
+        )
+
+        profile = PlantAnalysisService(MockOpenAIService(data)).analyze_image(
+            image_path
+        )
+
+        self.assertEqual(profile.analysis_status, "unclear_image")
+        self.assertFalse(profile.is_plant)
+        self.assertIsNone(profile.plant_name)
+        self.assertIsNone(profile.light_level)
+        self.assertTrue(any("yeniden" in item for item in profile.warnings or []))
+
+    def test_inconsistent_not_plant_response_is_rejected(self) -> None:
+        image_path = self.create_png()
+        data = empty_profile_data("not_plant", True)
+
+        with self.assertRaises(PlantAnalysisError) as context:
+            PlantAnalysisService(MockOpenAIService(data)).analyze_image(image_path)
+
+        self.assertEqual(context.exception.code, "invalid_plant_profile")
+
+    def test_unidentified_response_cannot_contain_care_data(self) -> None:
+        data = empty_profile_data(
+            "unidentified",
+            True,
+            warnings=["Daha net fotoğraf gerekli."],
+        )
+        data["watering_preference"] = "Az sulama"
+
+        with self.assertRaises(ValidationError):
+            PlantCareProfile.model_validate(data)
+
+    def test_machine_readable_care_enums_are_validated(self) -> None:
+        data = valid_profile_data()
+        data["watering_level"] = "extreme"
+
+        with self.assertRaises(ValidationError):
+            PlantCareProfile.model_validate(data)
+
+    def test_known_plant_scenarios_accept_standard_categories(self) -> None:
+        scenarios = [
+            ("Kaktüs", "low", "very_dry", "low", "high"),
+            ("Aloe vera", "low", "dry", "low", "high"),
+            ("Menekşe", "medium", "slightly_moist", "medium", "medium"),
+        ]
+
+        for name, watering, moisture, humidity, light in scenarios:
+            with self.subTest(plant=name):
+                data = valid_profile_data()
+                data["plant_name"] = name
+                data["watering_level"] = watering
+                data["soil_moisture_level"] = moisture
+                data["humidity_level"] = humidity
+                data["light_level"] = light
+
+                profile = PlantCareProfile.model_validate(data)
+
+                self.assertEqual(profile.analysis_status, "identified")
+                self.assertTrue(profile.is_plant)
 
     def test_invalid_schema_is_reported(self) -> None:
         image_path = self.create_png()
