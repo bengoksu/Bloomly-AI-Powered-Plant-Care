@@ -72,7 +72,7 @@ def empty_profile_data(
         "watering_advice": None,
         "care_tips": None,
         "warnings": warnings,
-        "requires_user_confirmation": True,
+        "requires_user_confirmation": analysis_status == "unidentified",
     }
 
 
@@ -133,7 +133,7 @@ class PlantAnalysisServiceTests(unittest.TestCase):
         self.assertIsNone(profile.plant_name)
         self.assertIsNone(profile.watering_level)
         self.assertIsNone(profile.watering_advice)
-        self.assertTrue(profile.requires_user_confirmation)
+        self.assertFalse(profile.requires_user_confirmation)
 
     def test_uncertain_identification_requests_a_clearer_photo(self) -> None:
         image_path = self.create_png()
