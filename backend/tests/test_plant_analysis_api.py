@@ -152,8 +152,23 @@ class PlantAnalysisApiTests(unittest.TestCase):
 
     def test_oversized_image_returns_413_before_openai(self):
         client, openai_service = self.create_client(identified_profile())
-
-        response = self.upload(client, b"0" * (MAX_IMAGE_BYTES + 1), "large.jpg")
+        boundary = b"bloomly-test-boundary"
+        body = b"\r\n".join(
+            (
+                b"--" + boundary,
+                b'Content-Disposition: form-data; name="image"; filename="large.jpg"',
+                b"Content-Type: image/jpeg",
+                b"",
+                b"0" * (MAX_IMAGE_BYTES + 1),
+                b"--" + boundary + b"--",
+                b"",
+            )
+        )
+        response = client.post(
+            "/api/plants/analyze",
+            data=body,
+            content_type=f"multipart/form-data; boundary={boundary.decode()}",
+        )
 
         self.assertEqual(response.status_code, 413)
         self.assertIn(

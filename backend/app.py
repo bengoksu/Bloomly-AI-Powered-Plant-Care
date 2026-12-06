@@ -14,12 +14,14 @@ try:
         register_plant_analysis_routes,
         register_upload_error_handler,
     )
+    from .routes.plants import register_plant_routes
 except ImportError:
     from database import get_measurements, init_db, save_measurement
     from routes.plant_analysis import (
         register_plant_analysis_routes,
         register_upload_error_handler,
     )
+    from routes.plants import register_plant_routes
 
 
 UPDATE_INTERVAL = 300
@@ -160,6 +162,7 @@ def create_app(test_config=None, analysis_service=None):
         return jsonify(get_measurements())
 
     register_plant_analysis_routes(flask_app, analysis_service)
+    register_plant_routes(flask_app)
     register_upload_error_handler(flask_app)
     return flask_app
 

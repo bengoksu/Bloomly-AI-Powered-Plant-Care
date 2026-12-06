@@ -1,162 +1,197 @@
+"""SQLite katmanı için gerçek bloomly.db dosyasını kullanmayan testler."""
+
+import copy
 import sqlite3
 import tempfile
+import unittest
 from pathlib import Path
-import database
+
+from backend import database
 
 
-test_data = {
+PLANT_DATA = {
     "analysis_status": "identified",
     "is_plant": True,
     "is_confirmed": True,
     "nickname": "Minnoş",
     "plant_name": "Altın fıçı kaktüsü",
     "scientific_name": "Echinocactus grusonii",
+    "description": "Küre biçimli bir kaktüs.",
     "identification_confidence": "orta",
     "watering_preference": "Seyrek sulama",
     "watering_level": "low",
+    "soil_moisture_preference": "Sulamalar arasında kuruyan toprak",
     "soil_moisture_level": "dry",
     "temperature_min": 10.0,
     "temperature_max": 35.0,
+    "humidity_preference": "Düşük nem",
     "humidity_level": "low",
+    "light_preference": "Aydınlık ortam",
     "light_level": "high",
+    "soil_type": "İyi drene olan kaktüs harcı",
+    "watering_advice": "Toprak kurumadan sulamayın.",
     "care_tips": [
         "Drenaj delikli saksı kullanın.",
-        "Toprak kuruyana kadar sulamayın."
+        "Toprak kuruyana kadar sulamayın.",
     ],
-    "warnings": [
-        "Dikenlerine dikkat edin."
-    ]
+    "warnings": ["Dikenlerine dikkat edin."],
 }
 
 
-original_db_path = database.DB_PATH
-
-with tempfile.TemporaryDirectory() as temp_dir:
-
-    try:
-        database.DB_PATH = Path(temp_dir) / "test.db"
-
+class DatabaseTests(unittest.TestCase):
+    def setUp(self):
+        self.temp_directory = tempfile.TemporaryDirectory()
+        self.original_db_path = database.DB_PATH
+        database.DB_PATH = Path(self.temp_directory.name) / "test.db"
         database.init_db()
 
-        plant_id = database.save_plant(test_data)
+    def tearDown(self):
+        database.DB_PATH = self.original_db_path
+        self.temp_directory.cleanup()
 
-        print("Bitki başarıyla kaydedildi!")
-        print("Bitki ID:", plant_id)
+    def plant_data(self, **updates):
+        data = copy.deepcopy(PLANT_DATA)
+        data.update(updates)
+        return data
 
-        conn = sqlite3.connect(database.DB_PATH)
+    def test_successful_crud(self):
+        plant_id = database.save_plant(self.plant_data())
+        plants = database.get_plants()
+        self.assertEqual(len(plants), 1)
+        self.assertEqual(plants[0]["id"], plant_id)
+        self.assertIs(plants[0]["is_confirmed"], True)
+        self.assertEqual(plants[0]["care_tips"], PLANT_DATA["care_tips"])
 
-        try:
-            plants = conn.execute(
-                "SELECT id, nickname, plant_name FROM plants"
-            ).fetchall()
+        self.assertTrue(database.update_plant(plant_id, "Boncuk"))
+        self.assertEqual(database.get_plant(plant_id)["nickname"], "Boncuk")
+        self.assertTrue(database.delete_plant(plant_id))
+        self.assertIsNone(database.get_plant(plant_id))
 
-            profiles = conn.execute("""
-                SELECT plant_id, watering_level, soil_moisture_level
-                FROM plant_care_profiles
-            """).fetchall()
+    def test_unconfirmed_plant_is_rejected(self):
+        with self.assertRaisesRegex(ValueError, "doğrulanmadı"):
+            database.save_plant(self.plant_data(is_confirmed=False))
 
-            print("\nBitkiler:", plants)
-            print("\nBakım profilleri:", profiles)
+    def test_non_plant_and_non_identified_results_are_rejected(self):
+        scenarios = (
+            {"is_plant": False},
+            {"analysis_status": "not_plant", "is_plant": False},
+            {"analysis_status": "unidentified"},
+        )
+        for updates in scenarios:
+            with self.subTest(updates=updates), self.assertRaises(ValueError):
+                database.save_plant(self.plant_data(**updates))
 
-            assert plants == [
-                (plant_id, "Minnoş", "Altın fıçı kaktüsü")
-            ]
+    def test_invalid_care_categories_are_rejected(self):
+        for field in database.CARE_LEVELS:
+            with self.subTest(field=field), self.assertRaisesRegex(ValueError, field):
+                database.save_plant(self.plant_data(**{field: "invalid"}))
 
-            assert profiles == [
-                (plant_id, "low", "dry")
-            ]
-                        # Bitki listeleme testi
-            saved_plants = database.get_plants()
-
-            assert len(saved_plants) == 1
-
-            plant = saved_plants[0]
-
-            assert plant["id"] == plant_id
-            assert plant["nickname"] == "Minnoş"
-            assert plant["plant_name"] == "Altın fıçı kaktüsü"
-            assert plant["watering_level"] == "low"
-            assert plant["soil_moisture_level"] == "dry"
-            assert plant["is_confirmed"] is True
-            assert plant["care_tips"] == test_data["care_tips"]
-            assert plant["warnings"] == test_data["warnings"]
-
-            print("\nBitki listeleme testi başarılı!")
-
-            print("\nKayitli bitki:")
-            print(plant)
-                        # Bitki detay testi
-            plant_detail = database.get_plant(plant_id)
-
-            assert plant_detail is not None
-            assert plant_detail["id"] == plant_id
-            assert plant_detail["nickname"] == "Minnoş"
-            assert plant_detail["watering_level"] == "low"
-            assert plant_detail == saved_plants[0]
-
-            print("\nBitki detay testi başarılı!")
-
-            # Olmayan bitki testi
-            missing_plant = database.get_plant(99999)
-
-            assert missing_plant is None
-
-            print("\nOlmayan bitki testi başarılı!")
-                        # Bitki guncelleme testi
-            updated = database.update_plant(
-                plant_id, "Boncuk"
+    def test_invalid_temperature_range_is_rejected(self):
+        with self.assertRaisesRegex(ValueError, "Minimum sıcaklık"):
+            database.save_plant(
+                self.plant_data(temperature_min=40, temperature_max=10)
             )
 
-            assert updated is True
+    def test_empty_plant_name_is_rejected(self):
+        with self.assertRaisesRegex(ValueError, "Bitki adı boş"):
+            database.save_plant(self.plant_data(plant_name="   "))
 
-            updated_plant = database.get_plant(plant_id)
+    def test_invalid_data_types_and_non_finite_numbers_are_rejected(self):
+        scenarios = (
+            {"plant_name": 123},
+            {"nickname": ["Minnoş"]},
+            {"temperature_min": "10"},
+            {"temperature_max": float("inf")},
+            {"temperature_min": float("nan")},
+            {"care_tips": "Bir liste değil"},
+            {"warnings": ["Geçerli", 3]},
+            {"watering_level": 1},
+        )
+        for updates in scenarios:
+            with self.subTest(updates=updates), self.assertRaises(ValueError):
+                database.save_plant(self.plant_data(**updates))
 
-            assert updated_plant["nickname"] == "Boncuk"
-            assert updated_plant["plant_name"] == test_data["plant_name"]
-            assert updated_plant["watering_level"] == "low"
+    def test_missing_plant_operations(self):
+        self.assertIsNone(database.get_plant(99999))
+        self.assertFalse(database.update_plant(99999, "Deneme"))
+        self.assertFalse(database.delete_plant(99999))
 
-            print("\nBitki güncelleme testi başarılı!")
+    def test_care_profile_failure_rolls_back_plant(self):
+        connection = database.get_db_connection()
+        connection.execute("""
+            CREATE TRIGGER fail_care_profile
+            BEFORE INSERT ON plant_care_profiles
+            BEGIN
+                SELECT RAISE(ABORT, 'bakım profili test hatası');
+            END
+        """)
+        connection.commit()
+        connection.close()
 
-            # Olmayan bitkiyi guncelleme testi
-            result = database.update_plant(99999, "Deneme")
+        with self.assertRaises(sqlite3.IntegrityError):
+            database.save_plant(self.plant_data())
 
-            assert result is False
+        connection = database.get_db_connection()
+        plant_count = connection.execute("SELECT COUNT(*) FROM plants").fetchone()[0]
+        connection.close()
+        self.assertEqual(plant_count, 0)
 
-            print("\nOlmayan bitki güncelleme testi başarılı!")
-                        # Bitki silme testi
-            deleted = database.delete_plant(plant_id)
+    def test_delete_cascades_to_care_profile(self):
+        plant_id = database.save_plant(self.plant_data())
+        self.assertTrue(database.delete_plant(plant_id))
 
-            assert deleted is True
-            assert database.get_plant(plant_id) is None
+        connection = database.get_db_connection()
+        profile = connection.execute(
+            "SELECT id FROM plant_care_profiles WHERE plant_id = ?", (plant_id,)
+        ).fetchone()
+        connection.close()
+        self.assertIsNone(profile)
 
-            print("\nBitki silme testi başarılı!")
+    def test_multiple_plants_keep_their_own_care_profiles(self):
+        cactus_id = database.save_plant(self.plant_data())
+        fern_id = database.save_plant(
+            self.plant_data(
+                nickname="Eğrelti",
+                plant_name="Boston eğreltisi",
+                scientific_name="Nephrolepis exaltata",
+                watering_level="high",
+                soil_moisture_level="moist",
+                humidity_level="high",
+                light_level="medium",
+            )
+        )
 
-            # Cascade kontrolu
-            profile = conn.execute("""
-                SELECT *
-                FROM plant_care_profiles
-                WHERE plant_id = ?
-            """, (plant_id,)).fetchone()
+        self.assertEqual(database.get_plant(cactus_id)["watering_level"], "low")
+        self.assertEqual(database.get_plant(fern_id)["watering_level"], "high")
+        self.assertEqual(len(database.get_plants()), 2)
 
-            assert profile is None
+    def test_records_survive_reopened_connections(self):
+        plant_id = database.save_plant(self.plant_data())
+        first_connection = database.get_db_connection()
+        self.assertEqual(first_connection.execute("PRAGMA foreign_keys").fetchone()[0], 1)
+        first_connection.close()
 
-            print("\nON DELETE CASCADE testi başarılı!")
+        reopened_connection = database.get_db_connection()
+        row = reopened_connection.execute(
+            "SELECT plant_name FROM plants WHERE id = ?", (plant_id,)
+        ).fetchone()
+        reopened_connection.close()
+        self.assertEqual(row["plant_name"], PLANT_DATA["plant_name"])
 
-            # Olmayan bitkiyi silme testi
-            result = database.delete_plant(99999)
+    def test_measurement_storage_is_unchanged(self):
+        measurement = {
+            "temperature": 24.5,
+            "humidity": 55.0,
+            "light": 700.0,
+            "water_level": 80.0,
+            "water_depth": 12.0,
+            "status": "Her sey yolunda!",
+            "updated_at": "2026-12-06T12:00:00+03:00",
+        }
+        database.save_measurement(measurement)
+        database.save_measurement(measurement)
+        self.assertEqual(database.get_measurements(), [{"id": 1, **measurement}])
 
-            assert result is False
 
-            print("\nOlmayan bitki silme testi başarılı!")
-
-            # Bitki listesinin bos oldugunu kontrol et
-            assert database.get_plants() == []
-
-            print("\nBoş bitki listesi testi başarılı!")
-            print("\nTEST BAŞARILI!")
-
-        finally:
-            conn.close()
-
-    finally:
-        database.DB_PATH = original_db_path
+if __name__ == "__main__":
+    unittest.main()
