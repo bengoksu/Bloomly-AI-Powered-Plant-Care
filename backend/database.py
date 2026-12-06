@@ -258,7 +258,109 @@ def get_plants():
         return plants
 
     finally:
-        conn.close()        
+        conn.close() 
+# ID degerine gore bitki detaylarini getir
+def get_plant(plant_id):
+    conn = sqlite3.connect(DB_PATH)
+    conn.row_factory = sqlite3.Row
+
+    try:
+        row = conn.execute("""
+            SELECT
+                p.*,
+                c.watering_preference,
+                c.watering_level,
+                c.soil_moisture_preference,
+                c.soil_moisture_level,
+                c.temperature_min,
+                c.temperature_max,
+                c.humidity_preference,
+                c.humidity_level,
+                c.light_preference,
+                c.light_level,
+                c.soil_type,
+                c.watering_advice,
+                c.care_tips,
+                c.warnings
+            FROM plants AS p
+            INNER JOIN plant_care_profiles AS c
+                ON p.id = c.plant_id
+            WHERE p.id = ?
+        """, (plant_id,)).fetchone()
+
+        if row is None:
+            return None
+
+        plant = dict(row)
+
+        plant["care_tips"] = json.loads(
+            plant["care_tips"] or "null"
+        )
+
+        plant["warnings"] = json.loads(
+            plant["warnings"] or "null"
+        )
+
+        plant["is_confirmed"] = bool(
+            plant["is_confirmed"]
+        )
+
+        return plant
+
+    finally:
+        conn.close()   
+# Bitkinin takma adini guncelle
+def update_plant(plant_id, nickname):
+
+    if not isinstance(nickname, str):
+        raise ValueError("Bitki adi metin olmalidir.")
+
+    nickname = nickname.strip()
+
+    if not nickname:
+        raise ValueError("Bitki adi bos olamaz.")
+
+    conn = sqlite3.connect(DB_PATH)
+
+    try:
+        cursor = conn.execute("""
+            UPDATE plants
+            SET nickname = ?,
+                updated_at = CURRENT_TIMESTAMP
+            WHERE id = ?
+        """, (nickname, plant_id))
+
+        conn.commit()
+
+        return cursor.rowcount > 0
+
+    except Exception:
+        conn.rollback()
+        raise
+
+    finally:
+        conn.close()  
+# Bitkiyi ve iliskili bakim profilini sil
+def delete_plant(plant_id):
+    conn = sqlite3.connect(DB_PATH)
+    conn.execute("PRAGMA foreign_keys = ON")
+
+    try:
+        cursor = conn.execute("""
+            DELETE FROM plants
+            WHERE id = ?
+        """, (plant_id,))
+
+        conn.commit()
+
+        return cursor.rowcount > 0
+
+    except Exception:
+        conn.rollback()
+        raise
+
+    finally:
+        conn.close()                          
 if __name__ == "__main__":
     init_db()
     print("Bloomly veritabani olusturuldu!")

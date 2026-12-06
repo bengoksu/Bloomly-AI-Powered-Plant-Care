@@ -65,7 +65,94 @@ with tempfile.TemporaryDirectory() as temp_dir:
             assert profiles == [
                 (plant_id, "low", "dry")
             ]
+                        # Bitki listeleme testi
+            saved_plants = database.get_plants()
 
+            assert len(saved_plants) == 1
+
+            plant = saved_plants[0]
+
+            assert plant["id"] == plant_id
+            assert plant["nickname"] == "Minnoş"
+            assert plant["plant_name"] == "Altın fıçı kaktüsü"
+            assert plant["watering_level"] == "low"
+            assert plant["soil_moisture_level"] == "dry"
+            assert plant["is_confirmed"] is True
+            assert plant["care_tips"] == test_data["care_tips"]
+            assert plant["warnings"] == test_data["warnings"]
+
+            print("\nBitki listeleme testi başarılı!")
+
+            print("\nKayitli bitki:")
+            print(plant)
+                        # Bitki detay testi
+            plant_detail = database.get_plant(plant_id)
+
+            assert plant_detail is not None
+            assert plant_detail["id"] == plant_id
+            assert plant_detail["nickname"] == "Minnoş"
+            assert plant_detail["watering_level"] == "low"
+            assert plant_detail == saved_plants[0]
+
+            print("\nBitki detay testi başarılı!")
+
+            # Olmayan bitki testi
+            missing_plant = database.get_plant(99999)
+
+            assert missing_plant is None
+
+            print("\nOlmayan bitki testi başarılı!")
+                        # Bitki guncelleme testi
+            updated = database.update_plant(
+                plant_id, "Boncuk"
+            )
+
+            assert updated is True
+
+            updated_plant = database.get_plant(plant_id)
+
+            assert updated_plant["nickname"] == "Boncuk"
+            assert updated_plant["plant_name"] == test_data["plant_name"]
+            assert updated_plant["watering_level"] == "low"
+
+            print("\nBitki güncelleme testi başarılı!")
+
+            # Olmayan bitkiyi guncelleme testi
+            result = database.update_plant(99999, "Deneme")
+
+            assert result is False
+
+            print("\nOlmayan bitki güncelleme testi başarılı!")
+                        # Bitki silme testi
+            deleted = database.delete_plant(plant_id)
+
+            assert deleted is True
+            assert database.get_plant(plant_id) is None
+
+            print("\nBitki silme testi başarılı!")
+
+            # Cascade kontrolu
+            profile = conn.execute("""
+                SELECT *
+                FROM plant_care_profiles
+                WHERE plant_id = ?
+            """, (plant_id,)).fetchone()
+
+            assert profile is None
+
+            print("\nON DELETE CASCADE testi başarılı!")
+
+            # Olmayan bitkiyi silme testi
+            result = database.delete_plant(99999)
+
+            assert result is False
+
+            print("\nOlmayan bitki silme testi başarılı!")
+
+            # Bitki listesinin bos oldugunu kontrol et
+            assert database.get_plants() == []
+
+            print("\nBoş bitki listesi testi başarılı!")
             print("\nTEST BAŞARILI!")
 
         finally:
